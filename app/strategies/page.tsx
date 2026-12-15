@@ -1,5 +1,7 @@
 'use client'
 
+import { useAssetKind, viewHref, AssetControls } from '@/components/asset-controls'
+
 import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { ArrowLeft, Search, SlidersHorizontal, AlertTriangle } from 'lucide-react'
@@ -18,6 +20,7 @@ const STATUS_MAP: Record<StrategyStatus, { label: string; variant: 'success' | '
 }
 
 export default function StrategiesPage() {
+  const asset = useAssetKind()
   const [strategies, setStrategies] = useState<Strategy[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -28,12 +31,17 @@ export default function StrategiesPage() {
   const sd = useStrategyDesc()
 
   useEffect(() => {
-    fetchStrategies().then((result) => {
+    setLoading(true)
+    let active = true
+    setError(null)
+    fetchStrategies(asset).then((result) => {
+      if (!active) return
       if (result.error) { setError(result.error); setLoading(false); return }
       setStrategies(result.data!)
       setLoading(false)
     })
-  }, [])
+    return () => { active = false }
+  }, [asset])
 
   const filtered = strategies.filter((s) => {
     if (statusFilter !== 'all' && s.status !== statusFilter) return false
@@ -43,12 +51,13 @@ export default function StrategiesPage() {
 
   return (
     <div className="container mx-auto px-4 py-12">
-      <Link href="/" className="inline-flex items-center gap-2 text-terminal-muted hover:text-quant-cyan transition-colors text-sm mb-4">
+      <Link href={viewHref("/", asset)} className="inline-flex items-center gap-2 text-terminal-muted hover:text-quant-cyan transition-colors text-sm mb-4">
         <ArrowLeft className="w-4 h-4" /> {t('backToResearch')}
       </Link>
       <SectionHeading label={t('label')} title={t('pageTitle')} align="left"
         subtitle={t('pageSubtitle')} />
 
+      <div className="my-6 flex justify-end"><AssetControls /></div>
       {loading ? (
         <div className="flex items-center justify-center py-20">
           <div className="w-8 h-8 border-2 border-quant-cyan border-t-transparent rounded-full animate-spin" />
@@ -80,7 +89,7 @@ export default function StrategiesPage() {
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {filtered.map((s) => (
-              <Link key={s.id} href={`/strategies/${s.id}`}>
+              <Link key={s.id} href={viewHref(`/strategies/${s.id}`, asset)}>
                 <GlassCard className="group h-full">
                   <div className="flex items-start justify-between mb-4">
                     <div><h3 className="font-display font-semibold group-hover:text-quant-cyan transition-colors">{sn(s.id, s.name)}</h3>

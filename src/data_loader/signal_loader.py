@@ -50,7 +50,7 @@ class SignalLoader:
         base = Path(self.config.signal_root_dir)
         dir_path = base / f"trade_point_live_inference_{strategy_name}"
 
-        if dir_path.exists() and any(dir_path.glob("*.csv")):
+        if dir_path.is_dir():
             logger.info("Using signal dir: %s", dir_path)
             return dir_path
 
@@ -253,7 +253,8 @@ class SignalLoader:
                     if not is_valid:
                         if filter_ineffective:
                             filtered_ineffective += 1
-                            logger.warning(
+                            # Filtering model rejections is normal in the live inference files.
+                            logger.debug(
                                 "Row %d in %s: invalid signal-label combination "
                                 "(signal=%s, label=%d=%s), discarding",
                                 idx, stock_code,
@@ -360,8 +361,8 @@ class SignalLoader:
         deduped.sort(key=lambda s: s.time)
         return deduped
 
-    def load_strategy_signals(self, strategy_name: str) -> List[TradeSignal]:
-        """Load all trade signals for a given strategy.
+    def load_strategy_signals(self, strategy_name: str, *, only_code: Optional[str] = None) -> List[TradeSignal]:
+        """Load trade signals for a given strategy, optionally for one stock.
 
         Args:
             strategy_name: Name of the strategy (e.g., 'fuzzy_ma').
@@ -391,6 +392,10 @@ class SignalLoader:
                 missing_info_files.append(filepath)
                 continue
 
+            if only_code is not None and parsed["code"] != only_code:
+                continue
+            if not self.config.allows_instrument(parsed["market"], parsed["code"]):
+                continue
             market = parsed["market"]
             stock_code = parsed["code"]
             level = parsed["level"]
@@ -467,6 +472,8 @@ class SignalLoader:
                 missing_info_files.append(filepath)
                 continue
 
+            if not self.config.allows_instrument(parsed["market"], parsed["code"]):
+                continue
             market = parsed["market"]
             stock_code = parsed["code"]
             level = parsed["level"]
@@ -518,10 +525,7 @@ class SignalLoader:
         Returns:
             List of TradeSignal for the stock, sorted by time.
         """
-        all_signals = self.load_strategy_signals(strategy_name)
-        stock_signals = [s for s in all_signals if s.stock_code == stock_code]
-        stock_signals.sort(key=lambda s: s.time)
-        return stock_signals
+        return self.load_strategy_signals(strategy_name, only_code=stock_code)
 
     def get_signal_stocks(self, strategy_name: str) -> List[str]:
         """Get list of unique stock codes that have signals for a strategy.

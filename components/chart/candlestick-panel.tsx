@@ -1,6 +1,8 @@
 'use client'
 
 import React, { useMemo } from 'react'
+import type { FlowDay, SignalItem } from '@/lib/data-service'
+import { useT } from '@/lib/i18n'
 import {
   ComposedChart, Bar, Line, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, ReferenceLine, ReferenceDot,
@@ -42,6 +44,9 @@ function CandlestickShape(props: any) {
 }
 
 interface CandlestickPanelProps {
+  focus?: string
+  signals: SignalItem[]
+  flowByDay?: Map<string, FlowDay>
   data: ChartDataPoint[]
   trades: TradeItem[]
   priceData: PriceBar[]
@@ -53,10 +58,12 @@ interface CandlestickPanelProps {
 }
 
 export function CandlestickPanel({
-  data, trades, priceData, stopLossPrice,
+  data, trades, priceData, stopLossPrice, signals, focus, flowByDay,
   showMA5 = true, showMA10 = true, showMA20 = true,
   height = 380,
 }: CandlestickPanelProps) {
+  const t = useT('stockDetail')
+  const focusTime = data.find(p => p.time.slice(0,10) === focus)?.time
   // ── Normalize prices: shift by basePrice so Y-axis starts near 0 ──
   const { normData, normStop, normBuy, normSell, basePrice, yDomainNorm } = useMemo(() => {
     const buy: { time: string; price: number }[] = []
@@ -73,13 +80,25 @@ export function CandlestickPanel({
       const d = t.entryTime.substring(0, 10)
       const bar = priceData.find((p) => p.time.substring(0, 10) === d)
       if (bar) buy.push({ time: bar.time, price: bar.low })
-      if (!t.isHolding && t.exitTime) {
+      if (!t.isHolding && t.exitTime && t.exitReason !== 'historical_mark') {
         const ed = t.exitTime.substring(0, 10)
         const ebar = priceData.find((p) => p.time.substring(0, 10) === ed)
         if (ebar) sell.push({ time: ebar.time, price: ebar.high })
       }
     })
 
+    // A valid divergence can recur without opening a new paired trade.
+    for (const signal of signals) {
+      const p = priceData.find(q => q.time.slice(0,10) === signal.time.slice(0,10))
+      const list = signal.type === 'buy' ? buy : sell
+      if (p && !list.some(m => m.time === p.time)) {
+        list.push({ time:p.time, price:signal.type === 'buy' ? p.low : p.high })
+      }
+    }
+    if (stopLossPrice != null && stopLossPrice > 0) {
+      minVal = Math.min(minVal, stopLossPrice)
+      maxVal = Math.max(maxVal, stopLossPrice)
+    }
     const base = minVal - (maxVal - minVal) * 0.02   // 2% padding below the lowest low
     const pad = (maxVal - minVal) * 0.02 || 0.1       // 2% padding above
 
@@ -114,7 +133,7 @@ export function CandlestickPanel({
       basePrice: base,
       yDomainNorm: [0, (maxVal + pad) - base] as [number, number],
     }
-  }, [data, trades, priceData, stopLossPrice])
+  }, [data, trades, priceData, stopLossPrice, signals])
 
   const formatDate = (t: string) => {
     try { return `${new Date(t).getMonth() + 1}/${new Date(t).getDate()}` }
@@ -123,7 +142,7 @@ export function CandlestickPanel({
 
   return (
     <ResponsiveContainer width="100%" height={height}>
-      <ComposedChart data={normData} margin={{ top: 8, right: 10, left: 0, bottom: 0 }}>
+      <ComposedChart syncId="asset-bars" data={normData} margin={{ top: 8, right: 10, left: 0, bottom: 0 }}>
         <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" opacity={0.4} />
         <XAxis dataKey="time" tickFormatter={formatDate} hide />
 
@@ -140,6 +159,7 @@ export function CandlestickPanel({
             if (!active || !payload?.length) return null
             const d = payload[0]?.payload as any
             if (!d) return null
+            const flow = flowByDay?.get(d.time?.slice(0,10))
             const o = d._open ?? d.open + basePrice
             const h = d._high ?? d.high + basePrice
             const l = d._low ?? d.low + basePrice
@@ -147,6 +167,7 @@ export function CandlestickPanel({
             return (
               <div className="glass-card-variant p-3 text-xs font-mono">
                 <p className="text-terminal-muted mb-1">{d.time?.substring(0, 10)}</p>
+                {flow && <p>{t('netWan')} {(flow.net/1e4).toFixed(1)} · {flow.ratio.toFixed(2)}%</p>}
                 <p>O: {o?.toFixed(2)}  H: <span className="text-quant-red">{h?.toFixed(2)}</span></p>
                 <p>L: <span className="text-quant-green">{l?.toFixed(2)}</span>  C: <span className={(c >= o) ? 'text-quant-red' : 'text-quant-green'}>{c?.toFixed(2)}</span></p>
               </div>
@@ -163,6 +184,7 @@ export function CandlestickPanel({
         {showMA10 && <Line type="monotone" dataKey="ma10" stroke={C_MA10} dot={false} strokeWidth={1} />}
         {showMA20 && <Line type="monotone" dataKey="ma20" stroke={C_MA20} dot={false} strokeWidth={1} />}
 
+        {focusTime && <ReferenceLine x={focusTime} stroke="#3B82F6" strokeDasharray="4 4" />}
         {/* Buy markers */}
         {normBuy.map((m, i) => (
           <ReferenceDot key={`b-${i}`} x={m.time} y={m.price} r={5} fill={C_DOWN} stroke="#059669" strokeWidth={1}
@@ -178,7 +200,7 @@ export function CandlestickPanel({
         {/* Stop loss */}
         {normStop && normStop > 0 && (
           <ReferenceLine y={normStop} stroke="#FF0000" strokeDasharray="6 3" strokeWidth={1}
-            label={{ value: `止损 ${stopLossPrice?.toFixed(2)}`, position: 'right', fontSize: 10, fontFamily: 'JetBrains Mono', fill: '#FF0000' }} />
+            label={{ value: `止损 ${stopLossPrice?.toFixed(4)}`, position: 'insideBottomRight', fontSize: 10, fontFamily: 'JetBrains Mono', fill: '#FF0000' }} />
         )}
       </ComposedChart>
     </ResponsiveContainer>

@@ -126,6 +126,12 @@ class TradePair:
     pnl_pct: Optional[float] = None
     stop_loss: Optional[float] = None
     atr_at_entry: Optional[float] = None
+    exit_reason: Optional[str] = None
+    trail_price: Optional[float] = None
+    peak_price: Optional[float] = None
+    pending_exit: bool = False
+    historical: bool = False
+    quantity: Optional[int] = None
 
     def __post_init__(self):
         if self.entry_price <= 0:

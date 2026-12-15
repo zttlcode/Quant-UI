@@ -1,5 +1,7 @@
 'use client'
 
+import { useAssetKind } from '@/components/asset-controls'
+
 import { useState, useEffect } from 'react'
 import { useT } from '@/lib/i18n'
 import { HeroSection } from '@/components/hero-section'
@@ -13,16 +15,21 @@ import { fetchStrategies } from '@/lib/data-service'
 import type { Strategy } from '@/types/strategy'
 
 export default function Home() {
+  const asset = useAssetKind()
   const [strategies, setStrategies] = useState<Strategy[]>([])
   const [error, setError] = useState<string | null>(null)
   const t = useT('errors')
 
   useEffect(() => {
-    fetchStrategies().then((result) => {
+    let active = true
+    setError(null)
+    fetchStrategies(asset).then((result) => {
+      if (!active) return
       if (result.error) { setError(result.error); return }
       setStrategies(result.data!)
     })
-  }, [])
+    return () => { active = false }
+  }, [asset])
 
   return (
     <div className="relative">

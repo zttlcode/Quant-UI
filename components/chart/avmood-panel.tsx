@@ -36,14 +36,14 @@ export function AvmoodPanel({ data, height = 120 }: AvmoodPanelProps) {
 
   return (
     <ResponsiveContainer width="100%" height={height}>
-      <ComposedChart data={data} margin={{ top: 4, right: 10, left: 0, bottom: 0 }}>
+      <ComposedChart syncId="asset-bars" data={data} margin={{ top: 4, right: 10, left: 0, bottom: 0 }}>
         <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" opacity={0.4} />
         <XAxis dataKey="time" tickFormatter={formatDate}
           tick={{ fontSize: 10, fontFamily: 'JetBrains Mono', fill: 'hsl(var(--muted-foreground))' }}
           axisLine={{ stroke: 'hsl(var(--border))' }} tickLine={false} interval="preserveStartEnd" />
         <YAxis domain={['auto', 'auto']}
           tick={{ fontSize: 10, fontFamily: 'JetBrains Mono', fill: 'hsl(var(--muted-foreground))' }}
-          axisLine={false} tickLine={false} width={55} />
+          axisLine={false} tickLine={false} width={60} />
 
         <Tooltip
           content={({ active, payload }: any) => {

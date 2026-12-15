@@ -1,5 +1,7 @@
 'use client'
 
+import { useAssetKind, viewHref, AssetControls } from '@/components/asset-controls'
+
 import { useState, useEffect, useMemo } from 'react'
 import Link from 'next/link'
 import { useT, useStrategyName, useStrategyDesc } from '@/lib/i18n'
@@ -42,6 +44,7 @@ function SortIcon({ columnKey, sortKey, sortDir }: { columnKey: SortKey; sortKey
 }
 
 export default function StrategyDetailPage({ params }: { params: { id: string } }) {
+  const asset = useAssetKind()
   const t = useT('strategyDetail')
   const sn = useStrategyName()
   const sd = useStrategyDesc()
@@ -56,12 +59,17 @@ export default function StrategyDetailPage({ params }: { params: { id: string } 
   const [statusFilter, setStatusFilter] = useState<'all' | 'holding' | 'closed'>('all')
 
   useEffect(() => {
+    let active = true
+    setSearchQuery('')
+    setStatusFilter('all')
+    setError(null)
     async function load() {
       setLoading(true)
       const [stratRes, stockRes] = await Promise.all([
-        fetchStrategies(),
-        fetchStrategyStocks(params.id),
+        fetchStrategies(asset),
+        fetchStrategyStocks(params.id, asset),
       ])
+      if (!active) return
       if (stratRes.error) { setError(stratRes.error); setLoading(false); return }
       const strat = stratRes.data!.find((s) => s.id === params.id)
       if (!strat) { setError(t('notFound', { id: params.id })); setLoading(false); return }
@@ -72,7 +80,8 @@ export default function StrategyDetailPage({ params }: { params: { id: string } 
       setLoading(false)
     }
     load()
-  }, [params.id, t])
+    return () => { active = false }
+  }, [params.id, t, asset])
 
   // Sort handlers & derived data — MUST be before any conditional return (hooks rule)
   const handleSort = (key: SortKey) => {
@@ -103,13 +112,13 @@ export default function StrategyDetailPage({ params }: { params: { id: string } 
 
     if (searchQuery.trim()) {
       const q = searchQuery.trim().toLowerCase()
-      result = result.filter((s) => s.code.toLowerCase().includes(q))
+      result = result.filter((s) => (s.code + s.name).toLowerCase().includes(q))
     }
 
     if (statusFilter === 'holding') {
       result = result.filter((s) => s.isHolding)
     } else if (statusFilter === 'closed') {
-      result = result.filter((s) => !s.isHolding)
+      result = result.filter((s) => !s.isHolding && !s.historical && s.tradeCount > 0)
     }
 
     // Step 2: Sort
@@ -153,7 +162,7 @@ export default function StrategyDetailPage({ params }: { params: { id: string } 
   if (error || !strategy) {
     return (
       <div className="container mx-auto px-4 py-20">
-        <Link href="/strategies" className="inline-flex items-center gap-2 text-terminal-muted hover:text-quant-cyan transition-colors text-sm mb-6">
+        <Link href={viewHref("/strategies", asset)} className="inline-flex items-center gap-2 text-terminal-muted hover:text-quant-cyan transition-colors text-sm mb-6">
           <ArrowLeft className="w-4 h-4" /> {t('backToStrategies')}
         </Link>
         <div className="glass-card-variant p-8 text-center border-quant-red/30">
@@ -168,13 +177,14 @@ export default function StrategyDetailPage({ params }: { params: { id: string } 
   const isMacd = strategy.id === 'tea_radical_nature'
   const isFuzzy = strategy.id === 'fuzzy_ma'
 
-  const totalPnl = stocks.reduce((sum, s) => sum + (s.pnlPct || 0), 0)
-  const avgPnl = stocks.length > 0 ? totalPnl / stocks.length : 0
+  const activeBook = stocks.filter(s => !s.historical && s.pnlPct != null)
+  const totalPnl = activeBook.reduce((sum, s) => sum + (s.pnlPct || 0), 0)
+  const avgPnl = activeBook.length > 0 ? totalPnl / activeBook.length : 0
   const holdingCount = stocks.filter((s) => s.isHolding).length
 
   return (
     <div className="container mx-auto px-4 py-12">
-      <Link href="/strategies" className="inline-flex items-center gap-2 text-terminal-muted hover:text-quant-cyan transition-colors text-sm mb-4">
+      <Link href={viewHref("/strategies", asset)} className="inline-flex items-center gap-2 text-terminal-muted hover:text-quant-cyan transition-colors text-sm mb-4">
         <ArrowLeft className="w-4 h-4" /> {t('backToStrategies')}
       </Link>
 
@@ -189,6 +199,7 @@ export default function StrategyDetailPage({ params }: { params: { id: string } 
           <h1 className="font-display text-3xl font-bold">{sn(strategy.id, strategy.name)}</h1>
           <p className="text-terminal-muted text-sm mt-1">{sd(strategy.id, strategy.description)}</p>
         </div>
+        <AssetControls />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-8">
@@ -212,7 +223,7 @@ export default function StrategyDetailPage({ params }: { params: { id: string } 
             <div className="space-y-3">
               <Row label={t('totalStocks')} value={`${stocks.length}`} />
               <Row label={t('holdingCount')} value={`${holdingCount}`} color="text-quant-green" />
-              <Row label={t('closedCount')} value={`${stocks.length - holdingCount}`} color="text-quant-red" />
+              <Row label={t('closedCount')} value={`${activeBook.length - holdingCount}`} color="text-quant-red" />
               <div className="flex justify-between text-sm pt-2 border-t border-border">
                 <span className="text-terminal-muted">{t('avgProfit')}</span>
                 <span className={`font-mono font-semibold ${avgPnl >= 0 ? 'text-quant-green' : 'text-quant-red'}`}>
@@ -224,10 +235,11 @@ export default function StrategyDetailPage({ params }: { params: { id: string } 
         </div>
 
         <div className="lg:col-span-4 space-y-6">
+          <div className="text-xs text-terminal-muted leading-6 px-1">{t('cutover')}</div>
           <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
             {[
               { label: t('stocks'), value: stocks.length, color: 'text-quant-cyan' },
-              { label: t('trades'), value: stocks.reduce((s, st) => s + st.tradeCount, 0), color: 'text-quant-cyan' },
+              { label: t('trades'), value: strategy.totalTrades, color: 'text-quant-cyan' },
               { label: t('holding'), value: holdingCount, color: 'text-quant-green' },
               { label: t('avgPnL'), value: avgPnl, isPnl: true },
               { label: t('winRate'), value: strategy.winRate, suffix: '%', decimals: 1, color: 'text-quant-cyan' },
@@ -244,7 +256,7 @@ export default function StrategyDetailPage({ params }: { params: { id: string } 
           <GlassCard variant="subtle" className="p-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
               <h3 className="font-display font-semibold text-sm">
-                {t('tradingAssets')} ({filteredStocks.length}{filteredStocks.length !== stocks.length ? ` / ${stocks.length}` : ''})
+                {t('tradingAssets')} · {t('simulation')} ({filteredStocks.length}{filteredStocks.length !== stocks.length ? ` / ${stocks.length}` : ''})
               </h3>
 
               {/* ── Toolbar: search + status filter ── */}
@@ -307,15 +319,20 @@ export default function StrategyDetailPage({ params }: { params: { id: string } 
                   </tr>
                 </thead>
                 <tbody>
+                  {filteredStocks.length === 0 && <tr>
+                    <td colSpan={COLUMNS.length} className="text-center py-12 text-sm text-terminal-muted">
+                      {stocks.length ? t('noMatch') : t('emptySignals', { kind: asset === 'stock' ? t('equity') : 'ETF' })}
+                    </td>
+                  </tr>}
                   {filteredStocks.map((s) => (
                     <tr key={s.code} className="border-b border-border/50 hover:bg-muted/20 transition-colors">
-                      <td className="py-2 px-2"><span className={s.isHolding ? 'text-quant-green' : 'text-terminal-muted'}>{s.isHolding ? '📈' : '✅'}</span></td>
+                      <td className="py-2 px-2"><span className={s.isHolding ? 'text-quant-green' : 'text-terminal-muted'}>{s.historical && <span className="text-terminal-muted text-[10px] mr-1">{t('history')}</span>}{s.exitReason === 'historical_mark' ? t('mark') : !s.tradeCount ? '—' : s.pendingExit ? t('pendingExit') : s.isHolding ? '📈' : s.exitReason === 'atr' ? t('atrExit') : s.exitReason === 'tea_profit' ? t('teaExit') : '✅'}</span></td>
                       <td className="py-2 px-2 font-mono text-xs font-semibold">
-                        <Link href={`/strategies/${params.id}/${s.code}`} className="hover:text-quant-cyan transition-colors">{s.code}</Link>
+                        <Link href={viewHref(`/strategies/${params.id}/${s.code}`, asset)} className="hover:text-quant-cyan transition-colors">{s.code}</Link>
                       </td>
                       <td className="py-2 px-2 text-xs text-terminal-muted">{s.name || '—'}</td>
                       <td className="py-2 px-2 font-mono text-[10px] text-terminal-muted">{s.lastDate}</td>
-                      <td className="py-2 px-2 font-mono text-xs">{s.entryPrice?.toFixed(4) || '—'}</td>
+                      <td className="py-2 px-2 font-mono text-xs">{s.entryPrice?.toFixed(4) || '—'}{s.quantity && <span className="block text-[10px] text-terminal-muted">{s.quantity.toLocaleString('en-US')} {t('units')}</span>}</td>
                       <td className="py-2 px-2 font-mono text-xs">{s.currentPrice?.toFixed(4) || '—'}</td>
                       <td className={`py-2 px-2 font-mono text-xs font-semibold ${(s.pnlPct ?? 0) >= 0 ? 'text-quant-green' : 'text-quant-red'}`}>
                         {(s.pnlPct != null) ? `${s.pnlPct >= 0 ? '+' : ''}${s.pnlPct.toFixed(2)}%` : '—'}
@@ -325,8 +342,9 @@ export default function StrategyDetailPage({ params }: { params: { id: string } 
                       <td className="py-2 px-2">
                         {s.stopLossPrice ? (
                           <span className="text-[10px] font-mono text-quant-amber leading-tight" title={`${t('stopLossDate')}: ${s.stopLossDate || '—'}`}>
-                            ⚠️ {s.stopLossPrice.toFixed(4)}<br />
-                            <span className="text-[9px] text-terminal-muted">{s.stopLossDate || ''}</span>
+                            {s.stopLossPrice.toFixed(4)}<br />
+                            <span className="text-[10px] text-terminal-muted">{s.stopLossDate || ''}</span>
+                            {s.trailPrice != null && <span className="block text-quant-cyan">{t('teaLine')} {s.trailPrice.toFixed(4)}</span>}
                           </span>
                         ) : (
                           <span className="text-terminal-muted text-[10px]">—</span>

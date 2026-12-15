@@ -15,6 +15,7 @@ export interface SignalItem {
 }
 
 export interface TradeItem {
+  exitReason?: string | null
   entryTime: string
   exitTime: string | null
   entryPrice: number

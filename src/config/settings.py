@@ -12,6 +12,8 @@ from typing import List, Optional, Dict, Any
 
 import yaml
 
+from .etfs import ETF_NAMES
+
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +73,13 @@ class AppConfig:
     app_title: str = "Quant-UI | Stock Strategy Visualization"
     app_port: int = 8765
     app_host: str = "localhost"
+
+    etf_only: bool = False
+    notification_origin: str = ""
+
+    def allows_instrument(self, market: str, code: str) -> bool:
+        """Apply the same universe before reading signals, prices and charts."""
+        return not self.etf_only or (market == "A" and code in ETF_NAMES)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "AppConfig":
@@ -145,6 +154,8 @@ def load_config(config_path: Optional[str] = None) -> AppConfig:
         raise ValueError(f"Invalid config format in {path}: expected YAML mapping")
 
     cfg = AppConfig.from_dict(raw)
+    if not isinstance(cfg.etf_only, bool):
+        raise ValueError("etf_only must be a YAML boolean")
 
     # Resolve path separators for Windows compatibility
     cfg.signal_root_dir = _resolve_path(cfg.signal_root_dir)

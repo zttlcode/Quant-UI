@@ -19,6 +19,8 @@ Endpoints:
 import sys
 import json
 import math
+import os
+from functools import wraps
 from pathlib import Path
 from datetime import datetime, date
 
@@ -32,8 +34,12 @@ import uvicorn
 import pandas as pd
 
 from src.config.settings import get_config
+from src.config.etfs import ETF_NAMES
+from src.notifications import notifications
+from src.utils.file_utils import parse_filename
 from src.strategy.registry import init_registry
 from src.data_loader.price_loader import PriceLoader
+from src.data_loader.fund_flow import FlowStore
 from src.trade_engine.pairer import TradePairer
 from src.trade_engine.pnl import PnLCalculator
 from src.visualizer.chart_builder import ChartBuilder
@@ -45,9 +51,19 @@ from src.indicators.risk import get_indicator_at_entry, classify_risk_level
 config = get_config()
 registry = init_registry(config)
 price_loader = PriceLoader(config)
+flow_store = FlowStore(config)
 pairer = TradePairer(config)
 pnl_calc = PnLCalculator(config.commission, config.slippage)
 chart_builder = ChartBuilder(ma_periods=config.ma_periods)
+
+# The daily job snapshots the same asset map into its private working copy.
+_asset_map = Path(config.signal_root_dir) / "asset_code/quant_etf.json"
+FUNDS = json.loads(_asset_map.read_text(encoding="utf-8")) if _asset_map.is_file() else ETF_NAMES
+
+
+def in_view(signal, request):
+    return (signal.stock_code in FUNDS) == (request.query_params.get("asset", "etf") == "etf")
+
 
 MARKET = config.default_market
 LEVEL = config.default_level
@@ -77,6 +93,8 @@ def _serialize(obj):
 
 def _load_stock_name_map():
     """Load stock names from CSV, falling back to hardcoded ETF names."""
+    if config.etf_only:
+        return dict(ETF_NAMES)
     csv_path = config.stock_name_csv_path
     mapping: dict[str, str] = {}
 
@@ -92,7 +110,7 @@ def _load_stock_name_map():
             pass  # keep going — fallback names may still help
 
     # Merge fallback ETF/index names (CSV values take precedence)
-    for code, name in _FALLBACK_STOCK_NAMES.items():
+    for code, name in FUNDS.items():
         mapping.setdefault(code, name)
 
     return mapping
@@ -106,77 +124,6 @@ _INDEX_NAME_MAP: dict[str, str] = {
 }
 
 
-# Fallback names for ETFs / index funds not in a800_stocks.csv
-_FALLBACK_STOCK_NAMES: dict[str, str] = {
-    "513030": "德国",
-    "159329": "沙特",
-    "159100": "巴西",
-    "164824": "印度",
-    "513880": "日经225",
-    "159509": "纳指科技",
-    "513290": "纳指生物科技",
-    "159518": "标普油气",
-    "162415": "美国消费",
-    "513730": "东南亚科技",
-    "513310": "中韩半导体",
-    "501225": "全球芯片",
-    "513050": "中概互联网",
-    "159131": "港股信息技术",
-    "513120": "港股创新药",
-    "520600": "港股汽车",
-    "513950": "恒生红利",
-    "513970": "恒生消费",
-    "513090": "香港证券",
-    "513360": "教育",
-    "159985": "豆粕",
-    "159980": "有色",
-    "518880": "黄金",
-    "161226": "白银",
-    "161129": "原油",
-    "163208": "全球油气能源",
-    "159981": "能源化工",
-    "159915": "创业板",
-    "510300": "沪深300指数",
-    "563300": "中证2000指数",
-    "588000": "科创50",
-    "512690": "酒",
-    "510880": "红利",
-    "512880": "证券",
-    "159870": "化工",
-    "560080": "中药",
-    "563010": "电信",
-    "159852": "软件",
-    "159995": "芯片",
-    "512980": "传媒",
-    "159855": "影视",
-    "561360": "石油",
-    "516910": "物流",
-    "159755": "电池",
-    "515790": "光伏",
-    "516970": "基建",
-    "512660": "军工",
-    "159611": "电力",
-    "512170": "医疗",
-    "512800": "银行",
-    "515220": "煤炭",
-    "159766": "旅游",
-    "159865": "养殖",
-    "159698": "粮食",
-    "159996": "家电",
-    "159869": "游戏",
-    "515880": "通信",
-    "562500": "机器人",
-    "512200": "房地产",
-    "159326": "电网设备",
-    "512400": "有色金属",
-    "159227": "航空航天",
-    "560280": "工程机械",
-    "159667": "工业母机",
-    "159819": "人工智能",
-    "588760": "科创人工智能",
-}
-
-
 # ------------------------------------------------
 # Endpoints
 # ------------------------------------------------
@@ -184,7 +131,59 @@ async def health(_request):
     return JSONResponse({"status": "ok", "strategies": registry.list_names()})
 
 
-async def list_strategies(_request):
+# The navigation bar and pages request the same aggregates concurrently.
+# Keep one result per overview, invalidating it on a change to any source CSV.
+_overviews = {}
+
+
+def _overview_version():
+    folders = [Path(config.price_root_dir)]
+    folders.extend(Path(config.signal_root_dir) / f"trade_point_live_inference_{name}"
+                   for name in registry.list_names())
+    versions = {}
+    for folder in folders:
+        kind = "live_bar" if folder == Path(config.price_root_dir) else "signal"
+        with os.scandir(folder) as files:
+            for entry in files:
+                if entry.name.endswith(".csv"):
+                    if config.etf_only:
+                        meta = parse_filename(entry.name, kind)
+                        if not meta or not config.allows_instrument(meta["market"], meta["code"]):
+                            continue
+                    st = entry.stat()
+                    versions[entry.path] = (st.st_ino, st.st_mtime_ns, st.st_size)
+    for book in (Path(config.signal_root_dir) / "position_risk").glob("*.json"):
+        st = book.stat()
+        versions[str(book)] = (st.st_ino, st.st_mtime_ns, st.st_size)
+    if not config.etf_only and config.stock_name_csv_path:
+        st = Path(config.stock_name_csv_path).stat()
+        versions[config.stock_name_csv_path] = (st.st_ino, st.st_mtime_ns, st.st_size)
+    return versions
+
+
+def cached_overview(handler):
+    @wraps(handler)
+    async def serve(request):
+        kind = request.query_params.get("asset", "etf")
+        if kind not in ("etf", "stock"):
+            return JSONResponse({"error": "Expected etf or stock"}, status_code=400)
+        key = (handler.__name__, request.path_params.get("name"), kind)
+        try:
+            version = _overview_version()
+        except OSError:
+            return await handler(request)
+        hit = _overviews.get(key)
+        if hit is not None and hit[0] == version:
+            return hit[1]
+        result = await handler(request)
+        if result.status_code == 200:
+            _overviews[key] = (version, result)
+        return result
+    return serve
+
+
+@cached_overview
+async def list_strategies(request):
     """Return all registered strategies with summary stats."""
     strategies = []
     stock_name_map = _load_stock_name_map()
@@ -192,13 +191,14 @@ async def list_strategies(_request):
     for name in registry.list_names():
         adapter = registry.get(name)
         try:
-            signals = adapter.load_signals()
+            signals = [s for s in adapter.load_signals() if in_view(s, request)]
         except Exception:
             signals = []
 
         stocks = sorted(set(s.stock_code for s in signals))
         total_trades = 0
         total_pnl_sum = 0.0
+        wins = closed_count = 0
         trade_count = 0
 
         for stock_code in stocks:
@@ -209,6 +209,9 @@ async def list_strategies(_request):
             except Exception:
                 price_df = pd.DataFrame()
             closed_trades, open_pos = pairer.pair_signals(stock_signals, price_df)
+            closed_trades = [t for t in closed_trades if not t.historical]
+            closed_count += len(closed_trades)
+            wins += sum(1 for t in closed_trades if (t.pnl_pct or 0) > 0)
             total_trades += len(closed_trades) + (1 if open_pos else 0)
             for t in closed_trades:
                 if t.pnl_pct is not None:
@@ -226,11 +229,11 @@ async def list_strategies(_request):
             "pnl": round(total_pnl_sum / max(trade_count, 1) * 100, 1),
             "maxDrawdown": 0,  # placeholder
             "sharpe": 0,        # placeholder
-            "winRate": 0,       # placeholder
+            "winRate": round(wins * 100 / closed_count, 1) if closed_count else 0,
             "status": "running",
             "totalTrades": total_trades,
-            "profitTrades": 0,
-            "lossTrades": 0,
+            "profitTrades": wins,
+            "lossTrades": closed_count - wins,
             "avgProfit": 0,
             "avgLoss": 0,
             "profitFactor": 0,
@@ -240,6 +243,7 @@ async def list_strategies(_request):
     return JSONResponse({"strategies": strategies})
 
 
+@cached_overview
 async def strategy_stocks(request):
     """Return stock list for a strategy with metrics."""
     strategy_name = request.path_params["name"]
@@ -248,15 +252,9 @@ async def strategy_stocks(request):
         return JSONResponse({"error": f"Strategy not found: {strategy_name}"}, status_code=404)
 
     try:
-        signals = adapter.load_signals()
+        signals = [s for s in adapter.load_signals() if in_view(s, request)]
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
-
-    all_signals = []
-    try:
-        all_signals = adapter.load_all_signals()
-    except Exception:
-        pass
 
     stocks = sorted(set(s.stock_code for s in signals))
     stock_name_map = _load_stock_name_map()
@@ -288,22 +286,20 @@ async def strategy_stocks(request):
         )
         last_date = stock_signals[-1].date_str if stock_signals else "—"
 
-        # Stop-loss info
-        stop_loss_price = None
-        stop_loss_date = None
-        if all_signals:
-            all_stock = [s for s in all_signals if s.stock_code == stock_code]
-            ineffective = [s for s in all_stock if s.is_sell and s.label is not None and s.label != 3]
-            if ineffective:
-                ineffective.sort(key=lambda s: s.time)
-                sl = ineffective[-1]
-                stop_loss_price = sl.price
-                stop_loss_date = sl.date_str
+        trade = open_pos or (closed_trades[-1] if closed_trades else None)
+        stop_loss_price = trade.stop_loss if trade else None
+        stop_loss_date = trade.entry_signal.date_str if trade and trade.stop_loss else None
+        if trade and trade.exit_signal:
+            last_date = trade.exit_signal.date_str
+        if trade and trade.is_open:
+            last_date = trade.entry_signal.date_str
 
         stock_data.append({
             "code": stock_code,
             "name": stock_name_map.get(stock_code, ""),
             "isHolding": is_holding,
+            "historical": trade.historical if trade else False,
+            "quantity": trade.quantity if trade else None,
             "pnlPct": pnl,
             "entryPrice": float(entry_price) if entry_price else None,
             "currentPrice": float(current_price) if current_price else None,
@@ -312,6 +308,9 @@ async def strategy_stocks(request):
             "lastDate": last_date,
             "stopLossPrice": float(stop_loss_price) if stop_loss_price else None,
             "stopLossDate": stop_loss_date,
+            "exitReason": trade.exit_reason if trade else None,
+            "trailPrice": trade.trail_price if is_holding else None,
+            "pendingExit": trade.pending_exit if trade else False,
         })
 
     return JSONResponse({"stocks": _serialize(stock_data)})
@@ -321,6 +320,8 @@ async def stock_detail(request):
     """Return full detail for one stock: price, signals, trades."""
     strategy_name = request.path_params["name"]
     stock_code = request.path_params["code"]
+    if not config.allows_instrument(MARKET, stock_code):
+        return JSONResponse({"error": "Instrument not found"}, status_code=404)
 
     adapter = registry.get(strategy_name)
     if adapter is None:
@@ -349,6 +350,7 @@ async def stock_detail(request):
             "type": "buy" if s.is_buy else "sell",
             "price": float(s.price),
             "label": s.label,
+            "prob": s.prob if s.prob is not None and math.isfinite(s.prob) else None,
         })
 
     # Serialize trades
@@ -361,6 +363,13 @@ async def stock_detail(request):
             "exitPrice": float(t.exit_price),
             "pnlPct": round(float(t.pnl_pct) * 100, 2) if t.pnl_pct is not None else None,
             "isHolding": False,
+            "historical": t.historical,
+            "quantity": t.quantity,
+            "stopLossPrice": t.stop_loss,
+            "exitReason": t.exit_reason,
+            "trailPrice": t.trail_price,
+            "peakPrice": t.peak_price,
+            "pendingExit": t.pending_exit,
         })
 
     if open_pos:
@@ -371,12 +380,21 @@ async def stock_detail(request):
             "exitPrice": float(open_pos.exit_price) if open_pos.exit_price else None,
             "pnlPct": round(float(open_pos.pnl_pct) * 100, 2) if open_pos.pnl_pct is not None else None,
             "isHolding": True,
+            "historical": False,
+            "quantity": open_pos.quantity,
+            "stopLossPrice": open_pos.stop_loss,
+            "exitReason": open_pos.exit_reason,
+            "trailPrice": open_pos.trail_price,
+            "peakPrice": open_pos.peak_price,
+            "pendingExit": open_pos.pending_exit,
         })
 
     # Price data summary (last 200 bars)
     if not price_df.empty:
         price_data = []
-        df_tail = price_df.tail(200)
+        numeric = price_df[["open", "high", "low", "close", "volume"]]
+        traded = (numeric.gt(0) & numeric.lt(float("inf"))).all(axis=1)
+        df_tail = price_df[traded].tail(200)
         for _, row in df_tail.iterrows():
             price_data.append({
                 "time": str(row.get("time", row.name)),
@@ -406,13 +424,19 @@ async def stock_detail(request):
         except Exception:
             pass
 
+    fund_flow = None
+    if stock_code not in FUNDS and MARKET == "A" and LEVEL == "d":
+        fund_flow = flow_store.panel(stock_code, price_data, signal_list)
+
     # Computed stats
-    closed_stats = pnl_calc.get_closed_trade_stats(closed_trades, stock_code)
+    closed_stats = pnl_calc.get_closed_trade_stats(
+        [t for t in closed_trades if not t.historical], stock_code)
 
     return JSONResponse(_serialize({
         "stockCode": stock_code,
         "strategyName": strategy_name,
         "priceData": price_data,
+        "fundFlow": fund_flow,
         "signals": signal_list,
         "avmoodData": avmood_data,
         "trades": trade_list,
@@ -659,6 +683,8 @@ async def clear_server_cache(_request):
     to force re-reading from disk on the next request.
     """
     adapter_names = []
+    _overviews.clear()
+    flow_store.clear()
     for adapter in registry:
         adapter.clear_cache()
         adapter_names.append(adapter.strategy_name)
@@ -670,8 +696,10 @@ async def clear_server_cache(_request):
 
 async def chart_json(request):
     """Return Plotly chart JSON for a stock."""
-    strategy_name = request.path_params["name"]
+    strategy_name = request.path_params["strategy"]
     stock_code = request.path_params["code"]
+    if not config.allows_instrument(MARKET, stock_code):
+        return JSONResponse({"error": "Instrument not found"}, status_code=404)
 
     adapter = registry.get(strategy_name)
     if adapter is None:
@@ -679,6 +707,8 @@ async def chart_json(request):
 
     try:
         signals = adapter.load_stock_signals(stock_code)
+        if not signals:
+            return JSONResponse({"error": "No signals"}, status_code=404)
         price_df = adapter.load_price_data(stock_code, MARKET, LEVEL)
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
@@ -715,6 +745,7 @@ async def chart_json(request):
 # ------------------------------------------------
 routes = [
     Route("/api/health", health),
+    Route("/api/notifications", notifications, methods=["GET", "POST"]),
     Route("/api/strategies", list_strategies),
     Route("/api/strategies/{name}/stocks", strategy_stocks),
     Route("/api/strategies/{name}/stocks/{code}", stock_detail),
@@ -725,7 +756,8 @@ routes = [
 ]
 
 app = Starlette(debug=False, routes=routes)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=[config.notification_origin] if config.notification_origin else [],
+                   allow_methods=["GET", "POST"], allow_headers=["Content-Type", "X-Quant-UI"])
 
 
 if __name__ == "__main__":

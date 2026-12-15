@@ -16,7 +16,8 @@ import pandas as pd
 from ..config.settings import AppConfig
 from ..data_model.schemas import TradeSignal, TradePair, PriceBar
 from ..data_model.enums import SignalType
-from ..indicators.atr import compute_atr, compute_stop_loss
+from ..indicators.atr import compute_stop_loss
+from .risk import as_of, trades_for, recorded_signals
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,10 @@ class TradePairer:
         if not signals:
             return [], None
 
+        records = trades_for(self.config, signals[0])
+        if records is not None:
+            signals = list(recorded_signals(signals[0], records))
+        entries = {r["entryDate"]: r for r in records or []}
         # Sort signals by time
         signals = sorted(signals, key=lambda s: s.time)
 
@@ -63,14 +68,14 @@ class TradePairer:
                 current_buy = self._handle_buy_signal(sig, current_buy)
             elif sig.is_sell:
                 result = self._handle_sell_signal(
-                    sig, current_buy, closed_trades, price_df
+                    sig, current_buy, closed_trades, price_df, entries
                 )
                 current_buy = result
 
         # Handle remaining open position
         open_position = None
         if current_buy is not None and self.config.show_unclosed_position:
-            open_position = self._create_open_trade(current_buy, price_df)
+            open_position = self._create_open_trade(current_buy, price_df, entries.get(current_buy.date_str))
             logger.info(
                 "Unclosed position: %s entry at %.4f on %s",
                 current_buy.stock_code,
@@ -84,6 +89,16 @@ class TradePairer:
             "1" if open_position else "no",
         )
 
+        for trade in closed_trades + ([open_position] if open_position else []):
+            record = entries.get(trade.entry_signal.date_str)
+            if record and abs(record["entryPrice"] - trade.entry_signal.price) < 1e-6:
+                trade.historical = record.get("historical", False)
+                trade.quantity = record.get("quantity")
+                trade.peak_price = record["peak"]
+                trade.trail_price = record.get("trail")
+                trade.pending_exit = bool(record.get("pending"))
+                if trade.exit_signal and record.get('exitDate') == trade.exit_signal.date_str:
+                    trade.exit_reason = record.get("reason")
         return closed_trades, open_position
 
     def _handle_buy_signal(
@@ -121,6 +136,7 @@ class TradePairer:
         current_buy: Optional[TradeSignal],
         closed_trades: List[TradePair],
         price_df: pd.DataFrame,
+        entries: dict,
     ) -> Optional[TradeSignal]:
         """Handle a sell signal.
 
@@ -140,7 +156,7 @@ class TradePairer:
             return None
 
         # Close the trade
-        trade = self._create_closed_trade(current_buy, sell_sig, price_df)
+        trade = self._create_closed_trade(current_buy, sell_sig, price_df, entries.get(current_buy.date_str))
         closed_trades.append(trade)
 
         logger.info(
@@ -158,6 +174,7 @@ class TradePairer:
         buy_sig: TradeSignal,
         sell_sig: TradeSignal,
         price_df: pd.DataFrame,
+        record=None,
     ) -> TradePair:
         """Create a closed trade pair from matched buy/sell signals."""
         commission = self.config.commission
@@ -170,7 +187,7 @@ class TradePairer:
         pnl = (exit_cost - entry_cost) / entry_cost
 
         # Compute ATR at entry for reference
-        atr_val = self._get_atr_at_time(buy_sig.time, price_df)
+        atr_val, stop_loss = self._levels(buy_sig, price_df, record)
 
         return TradePair(
             entry_signal=buy_sig,
@@ -181,7 +198,7 @@ class TradePairer:
             exit_time=sell_sig.time,
             is_open=False,
             pnl_pct=pnl,
-            stop_loss=None,
+            stop_loss=stop_loss,
             atr_at_entry=atr_val,
         )
 
@@ -189,6 +206,7 @@ class TradePairer:
         self,
         buy_sig: TradeSignal,
         price_df: pd.DataFrame,
+        record=None,
     ) -> TradePair:
         """Create an open trade for a position that hasn't been closed yet."""
         commission = self.config.commission
@@ -205,14 +223,7 @@ class TradePairer:
         exit_cost = current_price * (1 - slippage) - commission
         pnl = (exit_cost - entry_cost) / entry_cost
 
-        # Compute stop loss
-        atr_val = self._get_atr_at_time(buy_sig.time, price_df)
-        if atr_val is not None and not pd.isna(atr_val):
-            stop_loss = compute_stop_loss(
-                buy_sig.price, atr_val, self.config.hold_stop_atr_multiplier
-            )
-        else:
-            stop_loss = None
+        atr_val, stop_loss = self._levels(buy_sig, price_df, record)
 
         return TradePair(
             entry_signal=buy_sig,
@@ -227,52 +238,11 @@ class TradePairer:
             atr_at_entry=atr_val,
         )
 
-    def _get_atr_at_time(
-        self,
-        entry_time,
-        price_df: pd.DataFrame,
-    ) -> Optional[float]:
-        """Get ATR value at or near a given entry time."""
-        if price_df.empty:
-            return None
-
-        required_cols = {"high", "low", "close"}
-        if not required_cols.issubset(price_df.columns):
-            return None
-
-        try:
-            atr_series = compute_atr(
-                price_df["high"],
-                price_df["low"],
-                price_df["close"],
-                self.config.atr_period,
-            )
-
-            # Find the closest time index
-            if isinstance(price_df.index, pd.DatetimeIndex):
-                # Find nearest index position
-                idx_pos = price_df.index.get_indexer(
-                    [pd.Timestamp(entry_time)], method="nearest"
-                )[0]
-                if idx_pos >= 0 and idx_pos < len(atr_series):
-                    atr_val = atr_series.iloc[idx_pos]
-                    if not pd.isna(atr_val):
-                        return float(atr_val)
-            else:
-                # For non-DatetimeIndex, try to find matching time
-                for i, idx in enumerate(price_df.index):
-                    idx_dt = pd.Timestamp(idx) if hasattr(idx, "strftime") else idx
-                    entry_dt = pd.Timestamp(entry_time)
-                    if abs((idx_dt - entry_dt).days) <= 1:
-                        if i < len(atr_series) and not pd.isna(atr_series.iloc[i]):
-                            return float(atr_series.iloc[i])
-
-            # Fallback: use last valid ATR
-            valid_atr = atr_series.dropna()
-            if not valid_atr.empty:
-                return float(valid_atr.iloc[-1])
-
-        except Exception as e:
-            logger.warning("Could not compute ATR at entry time: %s", e)
-
-        return None
+    def _levels(self, buy, df, record):
+        if record and abs(record["entryPrice"] - buy.price) < 1e-6:
+            return record.get("atr"), record.get("stop")
+        atr = as_of(buy.time, df, self.config.atr_period)
+        if atr is None or atr <= 0:
+            return None, None
+        value = compute_stop_loss(buy.price, atr, self.config.hold_stop_atr_multiplier)
+        return atr, value if value is not None and 0 < value < buy.price else None

@@ -26,7 +26,7 @@ export function MACDPanel({ data, height = 160 }: MACDPanelProps) {
 
   return (
     <ResponsiveContainer width="100%" height={height}>
-      <ComposedChart data={data} margin={{ top: 4, right: 10, left: 0, bottom: 0 }}>
+      <ComposedChart syncId="asset-bars" data={data} margin={{ top: 4, right: 10, left: 0, bottom: 0 }}>
         <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" opacity={0.4} />
         <XAxis
           dataKey="time" tickFormatter={formatDate}
@@ -36,7 +36,7 @@ export function MACDPanel({ data, height = 160 }: MACDPanelProps) {
         <YAxis
           domain={['auto', 'auto']}
           tick={{ fontSize: 10, fontFamily: 'JetBrains Mono', fill: 'hsl(var(--muted-foreground))' }}
-          axisLine={false} tickLine={false} width={55}
+          axisLine={false} tickLine={false} width={60}
         />
         <Tooltip
           content={({ active, payload }) => {

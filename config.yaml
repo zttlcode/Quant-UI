@@ -3,22 +3,26 @@
 
 # --- Data Paths ---
 # Root directory for strategy signal data
-signal_root_dir: "D:/github/RobotMeQ_Dataset/QuantData"
+signal_root_dir: "/home/z/RobotMeQ_Dataset/QuantData"
 
 # Root directory for historical price data (live bars)
-price_root_dir: "D:/github/RobotMeQ_Dataset/QuantData/live"
+price_root_dir: "/home/z/RobotMeQ_Dataset/QuantData/live"
 
 # Paths for index market condition data (live bar CSV and condition classification CSV)
-index_price_csv_path: "D:/github/RobotMeQ_Dataset/QuantData/live_index/live_bar_A_000001_d.csv"
-index_condition_csv_path: "D:/github/RobotMeQ_Dataset/QuantData/market_condition_live/A_000001_d.csv"
+index_price_csv_path: "/home/z/RobotMeQ_Dataset/QuantData/live_index/live_bar_A_000001_d.csv"
+index_condition_csv_path: "/home/z/RobotMeQ_Dataset/QuantData/market_condition_live/A_000001_d.csv"
 
 # Path to stock code-name mapping CSV (asset_code/a800_stocks.csv)
-stock_name_csv_path: "D:/github/RobotMeQ_Dataset/QuantData/asset_code/a800_stocks.csv"
+stock_name_csv_path: "/home/z/RobotMeQ_Dataset/QuantData/asset_code/a800_stocks.csv"
 
 # Output directory for exported HTML reports
 output_dir: "./output"
 
 # --- Strategy Configuration ---
+# Lists default to ETFs. Asset selection is independent of server mail preferences.
+etf_only: false
+notification_origin: "http://192.168.2.105:3000"
+
 # List of strategies to display in the platform
 # Each strategy name corresponds to a subdirectory under signal_root_dir
 # with naming convention: trade_point_live_{strategy_name}
@@ -71,4 +75,4 @@ log_file: "./output/app.log"
 # --- Web App ---
 app_title: "Quant-UI | Stock Strategy Visualization"
 app_port: 8765
-app_host: "localhost"
+app_host: "127.0.0.1"

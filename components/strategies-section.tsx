@@ -1,5 +1,7 @@
 'use client'
 
+import { useAssetKind, viewHref, AssetControls } from '@/components/asset-controls'
+
 import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { useT, useStrategyName, useStrategyDesc } from '@/lib/i18n'
@@ -19,6 +21,7 @@ interface ComputedMetrics {
 }
 
 function computeMetrics(stocks: StockSummary[]): ComputedMetrics {
+  stocks = stocks.filter(s => !s.historical)
   const withPnl = stocks.filter(s => s.pnlPct !== null)
   const totalAssets = stocks.length
   const profitableAssets = stocks.filter(s => (s.pnlPct ?? 0) > 0).length
@@ -32,6 +35,7 @@ function computeMetrics(stocks: StockSummary[]): ComputedMetrics {
 }
 
 export function StrategiesSection({ strategies }: { strategies: Strategy[] }) {
+  const asset = useAssetKind()
   const t = useT('strategies')
   const sn = useStrategyName()
   const sd = useStrategyDesc()
@@ -48,10 +52,11 @@ export function StrategiesSection({ strategies }: { strategies: Strategy[] }) {
     let cancelled = false
     async function load() {
       setLoading(true)
+      setStocksMap({})
       const map: Record<string, StockSummary[]> = {}
       await Promise.all(
         featured.map(async (s) => {
-          const result = await fetchStrategyStocks(s.id)
+          const result = await fetchStrategyStocks(s.id, asset)
           if (!cancelled) {
             map[s.id] = result.data ?? []
           }
@@ -67,7 +72,7 @@ export function StrategiesSection({ strategies }: { strategies: Strategy[] }) {
     }
     return () => { cancelled = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(strategies.map(s => s.id))])
+  }, [asset, JSON.stringify(strategies.map(s => s.id))])
 
   if (featured.length < 2) return null
 
@@ -85,7 +90,8 @@ export function StrategiesSection({ strategies }: { strategies: Strategy[] }) {
           subtitle={t('subtitle')}
         />
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 mt-12">
+        <div className="mt-7 flex justify-center"><AssetControls /></div>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 mt-6">
           {featured.map((strategy) => {
             const tea = isTea(strategy.id)
             const stocks = stocksMap[strategy.id]
@@ -93,7 +99,7 @@ export function StrategiesSection({ strategies }: { strategies: Strategy[] }) {
             const isLoading = loading && !stocks
 
             return (
-            <Link key={strategy.id} href={`/strategies/${strategy.id}`}>
+            <Link key={strategy.id} href={viewHref(`/strategies/${strategy.id}`, asset)}>
               <GlassCard className="group h-full p-8 transform transition-all duration-500 hover:rotate-y-2 hover:scale-[1.02]">
                 {/* Header */}
                 <div className="flex items-start justify-between mb-6">
@@ -213,7 +219,7 @@ export function StrategiesSection({ strategies }: { strategies: Strategy[] }) {
 
         {/* View all link */}
         <div className="text-center mt-10">
-          <Link href="/strategies">
+          <Link href={viewHref("/strategies", asset)}>
             <Button variant="ghost" className="text-terminal-muted hover:text-quant-cyan">
               {t('viewAllStrategies')}
             </Button>

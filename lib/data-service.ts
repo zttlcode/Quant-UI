@@ -28,6 +28,11 @@ export interface StockSummary {
   lastDate: string
   stopLossPrice: number | null
   stopLossDate: string | null
+  exitReason?: string | null
+  trailPrice?: number | null
+  pendingExit?: boolean
+  historical?: boolean
+  quantity?: number | null
 }
 
 export interface PriceBar {
@@ -39,7 +44,26 @@ export interface PriceBar {
   volume: number
 }
 
+export interface FlowDay {
+  time: string
+  inflow: number
+  outflow: number
+  net: number
+  amount: number
+  ratio: number
+  mismatch: boolean
+}
+export interface FlowSummary {
+  count: number
+  positive?: number
+  net?: number
+  ratio?: number
+  mismatch?: number
+}
+
 export interface SignalItem {
+  prob?: number | null
+  before?: Record<string, FlowSummary>
   time: string
   type: 'buy' | 'sell'
   price: number
@@ -47,6 +71,13 @@ export interface SignalItem {
 }
 
 export interface TradeItem {
+  stopLossPrice?: number | null
+  exitReason?: string | null
+  trailPrice?: number | null
+  peakPrice?: number | null
+  pendingExit?: boolean
+  historical?: boolean
+  quantity?: number | null
   entryTime: string
   exitTime: string | null
   entryPrice: number
@@ -60,6 +91,7 @@ export interface StockDetailResponse {
   strategyName: string
   priceData: PriceBar[]
   signals: SignalItem[]
+  fundFlow?: FlowDay[] | null
   trades: TradeItem[]
   hasOpenPosition: boolean
   avmoodData?: { time: string; value: number }[] | null
@@ -124,7 +156,7 @@ type ApiResult<T> = { data: T; error?: undefined } | { data?: undefined; error: 
 async function apiFetch<T>(path: string): Promise<ApiResult<T>> {
   try {
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 8000)
+    const timeout = setTimeout(() => controller.abort(), 45000)
     const res = await fetch(`${API_BASE}${path}`, { signal: controller.signal })
     clearTimeout(timeout)
 
@@ -145,8 +177,10 @@ async function apiFetch<T>(path: string): Promise<ApiResult<T>> {
 // Public API — no mock fallbacks
 // ---------------------------------------------------------------
 
-export async function fetchStrategies(): Promise<ApiResult<Strategy[]>> {
-  const result = await apiFetch<{ strategies: Strategy[] }>('/api/strategies')
+export type AssetKind = 'etf' | 'stock'
+
+export async function fetchStrategies(asset: AssetKind = 'etf'): Promise<ApiResult<Strategy[]>> {
+  const result = await apiFetch<{ strategies: Strategy[] }>('/api/strategies?asset=' + asset)
   if (result.error) return result
   const strategies = result.data!.strategies || []
   return {
@@ -163,8 +197,8 @@ export async function fetchStrategies(): Promise<ApiResult<Strategy[]>> {
   }
 }
 
-export async function fetchStrategyStocks(strategyName: string): Promise<ApiResult<StockSummary[]>> {
-  const result = await apiFetch<{ stocks: StockSummary[] }>(`/api/strategies/${strategyName}/stocks`)
+export async function fetchStrategyStocks(strategyName: string, asset: AssetKind = 'etf'): Promise<ApiResult<StockSummary[]>> {
+  const result = await apiFetch<{ stocks: StockSummary[] }>(`/api/strategies/${strategyName}/stocks?asset=${asset}`)
   if (result.error) return result
   return { data: result.data!.stocks || [] }
 }
@@ -201,7 +235,7 @@ export async function fetchMarketConditionByCode(code: string, market: string = 
   // Try the built-in Next.js dynamic API route (reads CSV directly, no avmood)
   try {
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 8000)
+    const timeout = setTimeout(() => controller.abort(), 45000)
     const res = await fetch(`/api/index-condition/${code}`, { signal: controller.signal })
     clearTimeout(timeout)
     if (res.ok) return { data: (await res.json()) as MarketConditionResponse }
@@ -223,7 +257,7 @@ export async function fetchMarketOverview(): Promise<ApiResult<IndexOverviewItem
   // Try the built-in Next.js API route (reads CSV directly, limited avmood)
   try {
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 8000)
+    const timeout = setTimeout(() => controller.abort(), 45000)
     const res = await fetch('/api/market-overview', { signal: controller.signal })
     clearTimeout(timeout)
     if (!res.ok) {

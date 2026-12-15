@@ -30,7 +30,7 @@ class PriceLoader:
     def __init__(self, config: AppConfig):
         self.config = config
         self._price_dir = Path(config.price_root_dir)
-        self._cache: Dict[str, List[PriceBar]] = {}
+        self._cache: Dict[str, tuple[tuple[int, int, int], List[PriceBar]]] = {}
 
     def _validate_price_dir(self) -> None:
         """Check that the price root directory exists."""
@@ -125,7 +125,7 @@ class PriceLoader:
         """Parse a DataFrame of price data into PriceBar objects."""
         bars: List[PriceBar] = []
 
-        for idx, row in df.iterrows():
+        for idx, row in enumerate(df.to_dict(orient="records")):
             try:
                 # Parse time
                 time_val = parse_datetime(row["time"])
@@ -197,9 +197,9 @@ class PriceLoader:
         Raises:
             FileNotFoundError: If the price file doesn't exist.
         """
+        if not self.config.allows_instrument(market, stock_code):
+            raise FileNotFoundError("Instrument is outside the configured universe")
         cache_key = f"{market}_{stock_code}_{level}"
-        if cache_key in self._cache:
-            return self._cache[cache_key]
 
         self._validate_price_dir()
 
@@ -209,6 +209,13 @@ class PriceLoader:
                 f"Price file not found for {market}_{stock_code}_{level}. "
                 f"Expected: live_bar_{market}_{stock_code}_{level}.csv in {self._price_dir}"
             )
+
+        # Live CSVs are refreshed after market close, often by atomic replacement.
+        stat = filepath.stat()
+        version = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        cached = self._cache.get(cache_key)
+        if cached is not None and cached[0] == version:
+            return cached[1]
 
         logger.info("Loading price bars: %s", filepath.name)
 
@@ -223,7 +230,7 @@ class PriceLoader:
 
             logger.info("Loaded %d price bars for %s", len(bars), stock_code)
 
-            self._cache[cache_key] = bars
+            self._cache[cache_key] = (version, bars)
             return bars
 
         except Exception as e:
@@ -316,7 +323,7 @@ class PriceLoader:
         stocks = []
         for fp in files:
             parsed = parse_filename(fp.name, pattern_type="live_bar")
-            if parsed:
+            if parsed and self.config.allows_instrument(parsed["market"], parsed["code"]):
                 stocks.append(parsed["code"])
 
         return sorted(set(stocks))
